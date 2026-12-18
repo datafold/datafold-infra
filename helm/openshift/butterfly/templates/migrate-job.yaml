@@ -1,0 +1,91 @@
+{{/*
+The schema migration. Exit codes: 0 at head; 100/101 another migrator or a
+live transaction held a lock and nothing changed (retried); 1 failed (the Job
+fails at once: running it again changes nothing).
+
+butterfly.migrate.hook true (the default): a pre-install / pre-upgrade hook.
+Helm (and Flux's helm-controller, and Argo CD) runs it to completion before
+it changes the server and the workers. Run Helm with a timeout longer than a
+migration, e.g. `--timeout 30m`.
+
+butterfly.migrate.hook false: an ordinary Job for `helm template` and a tool
+that applies the manifests as they are (`oc apply`, a GitOps controller). A
+Job's pod template cannot change, so the name carries a hash of it: every
+new image or setting is a new Job, which migrates (or finds the schema at
+head and exits 0). Nothing orders it before the server and the workers, so
+they wait for it (butterfly.waitForSchema, in their init containers).
+*/}}
+{{- $m := .Values.butterfly.migrate }}
+{{- $sel := dict "ctx" . "component" "migrate" }}
+{{- $hook := include "butterfly.migrateHook" . }}
+{{- $template := include "butterfly.migratePodTemplate" . }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  {{- if $hook }}
+  name: {{ include "butterfly.fullname" . }}-migrate
+  {{- else }}
+  name: {{ include "butterfly.fullname" . }}-migrate-{{ $template | sha256sum | trunc 10 }}
+  {{- end }}
+  labels:
+    {{- include "butterfly.componentLabels" $sel | nindent 4 }}
+  {{- if $hook }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    # Kept after it succeeds, so its log can be read; replaced by the next run.
+    helm.sh/hook-delete-policy: before-hook-creation
+  {{- end }}
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: {{ int $m.activeDeadlineSeconds }}
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes:
+          containerName: migrate
+          operator: In
+          values: [1]
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
+            status: "True"
+  template:
+    {{- $template | nindent 4 }}
+{{- define "butterfly.migratePodTemplate" -}}
+{{- $m := .Values.butterfly.migrate -}}
+{{- $sel := dict "ctx" . "component" "migrate" -}}
+metadata:
+  labels:
+    {{- include "butterfly.selectorLabels" $sel | nindent 4 }}
+    {{- with .Values.podLabels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with include "butterfly.podAnnotations" . }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- include "butterfly.podSpecCommon" $sel | nindent 2 }}
+  restartPolicy: Never
+  containers:
+    - name: migrate
+      image: {{ include "butterfly.image" . }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      args: ["migrate"]
+      env:
+        {{- include "butterfly.env" (dict "ctx" . "extra" (dict
+            "DATAFOLD_MEMORY_LIMIT_BYTES" (include "butterfly.memoryBytes" $m.memoryMiB))) | trim | nindent 8 }}
+      securityContext:
+        {{- include "butterfly.containerSecurityContext" . | nindent 8 }}
+      resources:
+        {{- include "butterfly.resources" $m | nindent 8 }}
+      {{- with include "butterfly.writableMounts" . }}
+      volumeMounts:
+        {{- . | trim | nindent 8 }}
+      {{- end }}
+  {{- with include "butterfly.writableVolumes" (dict "ctx" . "tmp" "1Gi") }}
+  volumes:
+    {{- . | trim | nindent 4 }}
+  {{- end }}
+{{- end -}}

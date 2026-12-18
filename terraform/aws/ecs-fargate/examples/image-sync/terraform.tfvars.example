@@ -1,0 +1,4 @@
+region         = "us-east-1"
+butterfly_name = "butterfly"                  # the Butterfly module's `name`
+source_image   = "REPLACE_WITH_SOURCE_IMAGE" # from Datafold: <host>/<project>/<repository>/butterfly
+deploy         = false                        # set to true once Butterfly runs on `current`

@@ -1,0 +1,303 @@
+# Cells (on by default): the worker classes that run agent and customer code
+# run in a user namespace as cells.uid, ask for cells.scc, and turn the
+# runtime's seccomp filter off on the worker container only. Every other
+# workload keeps the OpenShift contract of security_test.yaml.
+suite: cells
+templates:
+  - templates/workers.yaml
+values:
+  - ../examples/minimal/values.yaml
+tests:
+  - it: "scheduler: a user namespace, the image's user, cells.scc"
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-butterfly-worker-scheduler
+    asserts:
+      - equal:
+          path: spec.template.spec.hostUsers
+          value: false
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile: { type: RuntimeDefault }
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+      - equal:
+          path: spec.template.metadata.annotations["openshift.io/required-scc"]
+          value: nested-container
+
+  - it: "thunderbolt: a user namespace, the image's user, cells.scc"
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-butterfly-worker-thunderbolt
+    asserts:
+      - equal:
+          path: spec.template.spec.hostUsers
+          value: false
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile: { type: RuntimeDefault }
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+      - equal:
+          path: spec.template.metadata.annotations["openshift.io/required-scc"]
+          value: nested-container
+
+  - it: "scheduler: the worker container alone runs unconfined, nothing else relaxed"
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-butterfly-worker-scheduler
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: Unconfined }
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext.seccompProfile.type
+          value: RuntimeDefault
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext.capabilities.drop
+          value: ["ALL"]
+
+  - it: "thunderbolt: the worker container alone runs unconfined, nothing else relaxed"
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-butterfly-worker-thunderbolt
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: Unconfined }
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext.seccompProfile.type
+          value: RuntimeDefault
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext.capabilities.drop
+          value: ["ALL"]
+
+  - it: "diffs: serves no cell queue, so it keeps the OpenShift contract"
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-butterfly-worker-diffs
+    asserts:
+      - notExists:
+          path: spec.template.spec.hostUsers
+      - notExists:
+          path: spec.template.spec.securityContext.runAsUser
+      - notExists:
+          path: spec.template.metadata.annotations["openshift.io/required-scc"]
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.seccompProfile.type
+          value: RuntimeDefault
+
+  - it: "with scc.name: the cell classes still ask for cells.scc, the others for scc.name"
+    set:
+      scc.name: hardened
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["openshift.io/required-scc"]
+          value: hardened
+        documentSelector:
+          path: metadata.name
+          value: RELEASE-NAME-butterfly-worker-diffs
+      - equal:
+          path: spec.template.metadata.annotations["openshift.io/required-scc"]
+          value: nested-container
+        documentSelector:
+          path: metadata.name
+          value: RELEASE-NAME-butterfly-worker-scheduler
+
+  - it: "cells.enabled: false: no class runs in a user namespace or unconfined"
+    set:
+      cells.enabled: false
+    asserts:
+      - notExists:
+          path: spec.template.spec.hostUsers
+      - notExists:
+          path: spec.template.spec.securityContext.runAsUser
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.seccompProfile.type
+          value: RuntimeDefault
+
+  - it: "a class's own cells value overrides its queues"
+    set:
+      butterfly.workers.diffs.cells: true
+      butterfly.workers.thunderbolt.cells: false
+    asserts:
+      - equal:
+          path: spec.template.spec.hostUsers
+          value: false
+        documentSelector:
+          path: metadata.name
+          value: RELEASE-NAME-butterfly-worker-diffs
+      - notExists:
+          path: spec.template.spec.hostUsers
+        documentSelector:
+          path: metadata.name
+          value: RELEASE-NAME-butterfly-worker-thunderbolt
+
+  - it: "one class that serves every queue builds cells"
+    values:
+      - ../examples/minimal/values.yaml
+      - single-class.values.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.hostUsers
+          value: false
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.seccompProfile.type
+          value: Unconfined
+
+  - it: "cells.uid sets the user, the group and the fsGroup"
+    set:
+      cells.uid: 2000
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-butterfly-worker-scheduler
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext.runAsUser
+          value: 2000
+      - equal:
+          path: spec.template.spec.securityContext.fsGroup
+          value: 2000
+
+  # cells.mode custom-scc: clusters without pod user namespaces (OpenShift 4.19
+  # and older). No user namespace and no fixed UID: the project's arbitrary
+  # UID, under the SCC of scc/butterfly-cells.yaml, by a ServiceAccount of
+  # the cell classes' own.
+  - it: "custom-scc: no user namespace, no fixed user, the cells SCC by its own account"
+    set:
+      cells.mode: custom-scc
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-butterfly-worker-scheduler
+    asserts:
+      - notExists:
+          path: spec.template.spec.hostUsers
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile: { type: RuntimeDefault }
+      - equal:
+          path: spec.template.metadata.annotations["openshift.io/required-scc"]
+          value: butterfly-cells
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: RELEASE-NAME-butterfly-worker-cells
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+
+  - it: "custom-scc: the worker container alone runs unconfined, nothing else relaxed"
+    set:
+      cells.mode: custom-scc
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-butterfly-worker-thunderbolt
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: Unconfined }
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
+      - notExists:
+          path: spec.template.spec.containers[0].securityContext.seLinuxOptions
+
+  - it: "custom-scc: a class that serves no cell queue keeps the worker account and the OpenShift contract"
+    set:
+      cells.mode: custom-scc
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-butterfly-worker-diffs
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: RELEASE-NAME-butterfly-worker
+      - notExists:
+          path: spec.template.metadata.annotations["openshift.io/required-scc"]
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.seccompProfile.type
+          value: RuntimeDefault
+
+  - it: "custom-scc: cells.scc names the SCC the administrator created"
+    set:
+      cells.mode: custom-scc
+      cells.scc: platform-butterfly-cells
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-butterfly-worker-scheduler
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["openshift.io/required-scc"]
+          value: platform-butterfly-cells
+
+  - it: "custom-scc with scc.name: the cell classes ask for the cells SCC, the others for scc.name"
+    set:
+      cells.mode: custom-scc
+      scc.name: hardened
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["openshift.io/required-scc"]
+          value: hardened
+        documentSelector:
+          path: metadata.name
+          value: RELEASE-NAME-butterfly-worker-diffs
+      - equal:
+          path: spec.template.metadata.annotations["openshift.io/required-scc"]
+          value: butterfly-cells
+        documentSelector:
+          path: metadata.name
+          value: RELEASE-NAME-butterfly-worker-scheduler
+
+  - it: "custom-scc: one class that serves every queue runs under the cells account"
+    set:
+      cells.mode: custom-scc
+    values:
+      - ../examples/minimal/values.yaml
+      - single-class.values.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: RELEASE-NAME-butterfly-worker-cells
+      - notExists:
+          path: spec.template.spec.hostUsers
+
+  - it: "no cells.mode (stored values from before modes): nested-container"
+    set:
+      cells.mode: null
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-butterfly-worker-scheduler
+    asserts:
+      - equal:
+          path: spec.template.spec.hostUsers
+          value: false
+      - equal:
+          path: spec.template.metadata.annotations["openshift.io/required-scc"]
+          value: nested-container

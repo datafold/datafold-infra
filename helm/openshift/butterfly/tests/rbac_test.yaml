@@ -1,0 +1,173 @@
+suite: rbac and service accounts
+values:
+  - ../examples/minimal/values.yaml
+tests:
+  - it: creates three ServiceAccounts without tokens, migrate as a hook
+    template: templates/serviceaccounts.yaml
+    asserts:
+      - hasDocuments:
+          count: 3
+      - isKind:
+          of: ServiceAccount
+      - equal:
+          path: automountServiceAccountToken
+          value: false
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-install,pre-upgrade
+        documentIndex: 2
+
+  - it: creates no Role or RoleBinding without scc.name and cells
+    template: templates/scc.yaml
+    set:
+      cells.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: "cells (the default): grants the worker account alone use of cells.scc, not as a hook"
+    template: templates/scc.yaml
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-butterfly-scc-cells
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["security.openshift.io"]
+              resources: ["securitycontextconstraints"]
+              resourceNames: ["nested-container"]
+              verbs: ["use"]
+        documentIndex: 0
+      - notExists:
+          path: metadata.annotations["helm.sh/hook"]
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: RELEASE-NAME-butterfly-worker
+              namespace: NAMESPACE
+        documentIndex: 1
+
+  - it: "custom-scc: a fourth ServiceAccount, for the cell classes, without a token"
+    template: templates/serviceaccounts.yaml
+    set:
+      cells.mode: custom-scc
+    asserts:
+      - hasDocuments:
+          count: 4
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-butterfly-worker-cells
+        documentIndex: 2
+      - equal:
+          path: automountServiceAccountToken
+          value: false
+        documentIndex: 2
+      - notExists:
+          path: metadata.annotations["helm.sh/hook"]
+        documentIndex: 2
+
+  - it: "custom-scc with every class off cells: no cells account"
+    template: templates/serviceaccounts.yaml
+    set:
+      cells.mode: custom-scc
+      butterfly.workers.scheduler.cells: false
+      butterfly.workers.thunderbolt.cells: false
+    asserts:
+      - hasDocuments:
+          count: 3
+
+  - it: "custom-scc: grants use of butterfly-cells to the cells account alone, not as a hook"
+    template: templates/scc.yaml
+    set:
+      cells.mode: custom-scc
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["security.openshift.io"]
+              resources: ["securitycontextconstraints"]
+              resourceNames: ["butterfly-cells"]
+              verbs: ["use"]
+        documentIndex: 0
+      - notExists:
+          path: metadata.annotations["helm.sh/hook"]
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: RELEASE-NAME-butterfly-worker-cells
+              namespace: NAMESPACE
+        documentIndex: 1
+
+  - it: "cells with scc.name: the named SCC as before, and cells.scc on its own Role"
+    template: templates/scc.yaml
+    set:
+      scc.name: hardened
+    asserts:
+      - hasDocuments:
+          count: 5
+      - equal:
+          path: rules[0].resourceNames
+          value: ["hardened"]
+        documentIndex: 0
+      - equal:
+          path: rules[0].resourceNames
+          value: ["nested-container"]
+        documentIndex: 3
+
+  - it: grants use of the one named SCC, without wildcards
+    template: templates/scc.yaml
+    set:
+      scc.name: hardened
+      cells.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 3
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["security.openshift.io"]
+              resources: ["securitycontextconstraints"]
+              resourceNames: ["hardened"]
+              verbs: ["use"]
+        documentIndex: 0
+      - contains:
+          path: subjects
+          content:
+            kind: ServiceAccount
+            name: RELEASE-NAME-butterfly-migrate
+            namespace: NAMESPACE
+        documentIndex: 1
+      - lengthEqual:
+          path: subjects
+          count: 2
+        documentIndex: 2
+
+  - it: lets the router read only the Route's certificate Secret
+    template: templates/expose.yaml
+    set:
+      expose.route.externalCertificateSecret: butterfly-tls
+    asserts:
+      - hasDocuments:
+          count: 3
+      - equal:
+          path: spec.tls.externalCertificate.name
+          value: butterfly-tls
+        documentIndex: 0
+      - equal:
+          path: rules[0].resourceNames
+          value: ["butterfly-tls"]
+        documentIndex: 1
+      - equal:
+          path: subjects[0]
+          value:
+            kind: ServiceAccount
+            namespace: openshift-ingress
+            name: router
+        documentIndex: 2

@@ -1,0 +1,21 @@
+subscription_id       = "00000000-0000-0000-0000-000000000000"
+location              = "eastus2"
+hostname              = "butterfly.example.com"
+registry_login_server = "myregistry.azurecr.io"
+registry_repository   = "datafold/butterfly"
+image_tag             = "REPLACE_ME"
+acr_id                = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/registry-rg/providers/Microsoft.ContainerRegistry/registries/myregistry"
+
+# The network owner's subnets and zone (read only, never changed).
+aca_subnet_id                = "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/network-rg/providers/Microsoft.Network/virtualNetworks/my-vnet/subnets/butterfly-aca"
+postgres_subnet_id           = "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/network-rg/providers/Microsoft.Network/virtualNetworks/my-vnet/subnets/butterfly-postgres"
+postgres_private_dns_zone_id = "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/dns-rg/providers/Microsoft.Network/privateDnsZones/butterfly.private.postgres.database.azure.com"
+
+# true: bring your own PostgreSQL; the two postgres_* ids above are then unused.
+existing_database = false
+
+# Phase 1: false. Run the migrate job (`terraform output commands`), then true.
+create_services = false
+
+# Phase 3: the id printed by `commands.certificate_upload`; binds the hostname.
+# certificate_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/butterfly-rg/providers/Microsoft.App/managedEnvironments/butterfly-env/certificates/butterfly"

@@ -1,0 +1,126 @@
+# readOnlyRootFilesystem (the default): every container, init containers and
+# the cell classes' worker container included, has a read-only root, and
+# every pod has an emptyDir at /tmp beside the writable HOME. The writes
+# found on OpenShift are in README → Read-only root filesystem.
+suite: read-only root
+values:
+  - ../examples/minimal/values.yaml
+set:
+  butterfly.migrate.hook: false
+tests:
+  - it: "server: read-only root, /tmp and HOME as 1 GiB emptyDirs"
+    template: templates/server.yaml
+    documentSelector: { path: kind, value: Deployment }
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext.readOnlyRootFilesystem
+          value: true
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts
+          value:
+            - { name: home, mountPath: /home/butterfly }
+            - { name: tmp, mountPath: /tmp }
+      - equal:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          value:
+            - { name: home, mountPath: /home/butterfly }
+            - { name: tmp, mountPath: /tmp }
+      - equal:
+          path: spec.template.spec.volumes
+          value:
+            - { name: home, emptyDir: { sizeLimit: 1Gi } }
+            - { name: tmp, emptyDir: { sizeLimit: 1Gi } }
+
+  - it: "migrate: read-only root, /tmp and HOME"
+    template: templates/migrate-job.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+      - equal:
+          path: spec.template.spec.volumes
+          value:
+            - { name: home, emptyDir: { sizeLimit: 1Gi } }
+            - { name: tmp, emptyDir: { sizeLimit: 1Gi } }
+
+  - it: "workers: every container read-only, the cell classes' worker container too"
+    template: templates/workers.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext.readOnlyRootFilesystem
+          value: true
+      - equal:
+          path: spec.template.spec.initContainers[1].securityContext.readOnlyRootFilesystem
+          value: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: { name: tmp, mountPath: /tmp }
+
+  - it: "workers: /tmp is a disk emptyDir of scratch.tmp"
+    template: templates/workers.yaml
+    documentSelector: { path: metadata.name, value: RELEASE-NAME-butterfly-worker-thunderbolt }
+    set:
+      butterfly.workers.thunderbolt.scratch.tmp: 25Gi
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content: { name: tmp, emptyDir: { sizeLimit: 25Gi } }
+
+  - it: "workers: /tmp is 10Gi when a class sets no scratch.tmp"
+    template: templates/workers.yaml
+    documentSelector: { path: metadata.name, value: RELEASE-NAME-butterfly-worker-diffs }
+    set:
+      butterfly.workers.diffs.scratch: { data: 50Gi, lib: 10Gi }
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content: { name: tmp, emptyDir: { sizeLimit: 10Gi } }
+
+  - it: "off: a writable root and no /tmp volume"
+    template: templates/server.yaml
+    documentSelector: { path: kind, value: Deployment }
+    set:
+      readOnlyRootFilesystem: false
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: false
+      - equal:
+          path: spec.template.spec.volumes
+          value:
+            - { name: home, emptyDir: { sizeLimit: 1Gi } }
+
+  - it: "no key (stored values from an older chart, --reuse-values): on, as the default"
+    template: templates/server.yaml
+    documentSelector: { path: kind, value: Deployment }
+    set:
+      readOnlyRootFilesystem: null
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+      - contains:
+          path: spec.template.spec.volumes
+          content: { name: tmp, emptyDir: { sizeLimit: 1Gi } }
+
+  - it: needs the writable HOME
+    template: templates/serviceaccounts.yaml
+    set:
+      writableHome.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "readOnlyRootFilesystem needs writableHome.enabled"
+
+  - it: only true or false
+    template: templates/serviceaccounts.yaml
+    set:
+      readOnlyRootFilesystem: "yes"
+    asserts:
+      - failedTemplate:
+          errorPattern: "readOnlyRootFilesystem must be true or false"

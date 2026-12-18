@@ -1,0 +1,139 @@
+# The OpenShift contract: no pod asks for a fixed UID, GID or fsGroup, every
+# container drops all capabilities, no API token is mounted, and every
+# workload has its own ServiceAccount. Each check runs on the server and on
+# every worker Deployment (security_migrate_test.yaml: the migrate Job).
+# The worker checks run with cells off; cells_test.yaml has the cell classes.
+suite: security
+values:
+  - ../examples/minimal/values.yaml
+tests:
+  - it: "server: sets no fixed user, group or fsGroup on the pod"
+    template: templates/server.yaml
+    documentSelector: { path: kind, value: Deployment }
+    asserts:
+      - notExists:
+          path: spec.template.spec.securityContext.runAsUser
+      - notExists:
+          path: spec.template.spec.securityContext.runAsGroup
+      - notExists:
+          path: spec.template.spec.securityContext.fsGroup
+      - equal:
+          path: spec.template.spec.securityContext.runAsNonRoot
+          value: true
+      - equal:
+          path: spec.template.spec.securityContext.seccompProfile.type
+          value: RuntimeDefault
+
+  - it: "workers: sets no fixed user, group or fsGroup on the pod"
+    template: templates/workers.yaml
+    set:
+      cells.enabled: false
+    asserts:
+      - notExists:
+          path: spec.template.spec.securityContext.runAsUser
+      - notExists:
+          path: spec.template.spec.securityContext.runAsGroup
+      - notExists:
+          path: spec.template.spec.securityContext.fsGroup
+      - equal:
+          path: spec.template.spec.securityContext.runAsNonRoot
+          value: true
+      - equal:
+          path: spec.template.spec.securityContext.seccompProfile.type
+          value: RuntimeDefault
+
+  - it: "server: drops every capability and blocks escalation"
+    template: templates/server.yaml
+    documentSelector: { path: kind, value: Deployment }
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.capabilities.drop
+          value: ["ALL"]
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation
+          value: false
+      - notExists:
+          path: spec.template.spec.containers[0].securityContext.runAsUser
+      - notExists:
+          path: spec.template.spec.containers[0].securityContext.privileged
+
+  - it: "workers: drops every capability and blocks escalation"
+    template: templates/workers.yaml
+    set:
+      cells.enabled: false
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.capabilities.drop
+          value: ["ALL"]
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation
+          value: false
+      - notExists:
+          path: spec.template.spec.containers[0].securityContext.runAsUser
+      - notExists:
+          path: spec.template.spec.containers[0].securityContext.privileged
+
+  - it: "server: mounts no ServiceAccount token"
+    template: templates/server.yaml
+    documentSelector: { path: kind, value: Deployment }
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+
+  - it: "workers: mounts no ServiceAccount token"
+    template: templates/workers.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+
+  - it: "server: asks for a named SCC only when scc.name is set"
+    template: templates/server.yaml
+    documentSelector: { path: kind, value: Deployment }
+    set:
+      scc.name: hardened
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["openshift.io/required-scc"]
+          value: hardened
+
+  - it: "workers: asks for a named SCC only when scc.name is set"
+    template: templates/workers.yaml
+    set:
+      scc.name: hardened
+      cells.enabled: false
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["openshift.io/required-scc"]
+          value: hardened
+
+  - it: "server: asks for no SCC by default"
+    template: templates/server.yaml
+    documentSelector: { path: kind, value: Deployment }
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations["openshift.io/required-scc"]
+
+  - it: "workers: asks for no SCC by default without cells"
+    template: templates/workers.yaml
+    set:
+      cells.enabled: false
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations["openshift.io/required-scc"]
+
+  - it: "server: has its own ServiceAccount"
+    template: templates/server.yaml
+    documentSelector: { path: kind, value: Deployment }
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: RELEASE-NAME-butterfly-server
+
+  - it: "workers: share the worker ServiceAccount"
+    template: templates/workers.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: RELEASE-NAME-butterfly-worker

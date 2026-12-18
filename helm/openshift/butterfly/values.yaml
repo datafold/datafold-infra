@@ -1,0 +1,231 @@
+# Datafold Butterfly on OpenShift. README.md explains every group; the
+# templates check the values and fail `helm template` / `helm install` with a
+# message that says what to change (templates/_validate.tpl).
+#
+# The groups match the Terraform modules' *_config objects:
+#   image      ↔ registry_config
+#   butterfly  ↔ butterfly_config
+#   otel       ↔ otel_config
+# and add what only Kubernetes has: secrets, expose, networkPolicy, scc,
+# scratch, scheduling.
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Where the cluster pulls the Butterfly image from. The chart creates no
+# registry: mirror each build into a registry you own (docs/image-sync.md).
+image:
+  repository: "" # required, e.g. registry.example.com/datafold/butterfly
+  tag: "" # required unless digest is set: an immutable build tag, never `master`
+  digest: "" # sha256:…; wins over tag when an admission policy forbids tags
+  pullPolicy: IfNotPresent
+  pullSecrets: [] # names of existing kubernetes.io/dockerconfigjson Secrets
+
+# The three values Butterfly cannot start without, read from one Secret that
+# you create in the namespace before the install (the chart never creates or
+# reads it, so the values do not pass through Helm). Each key below names the
+# Secret key; the default keys are the env var names.
+secrets:
+  existingSecret: "" # required
+  keys:
+    databaseUrl: DATAFOLD_DATABASE_URL # postgresql://user:pass@host:5432/db?sslmode=require
+    encryptionKey: DATAFOLD_DB_ENCRYPTION_KEY # never change it: every encrypted column depends on it
+    installPassword: DATAFOLD_INSTALL_PASSWORD # for POST /setup
+    # Only read when butterfly.sudo is set:
+    sudoGoogleClientId: DATAFOLD_SUDO_GOOGLE_CLIENT_ID
+    sudoGoogleClientSecret: DATAFOLD_SUDO_GOOGLE_CLIENT_SECRET
+    # Only read when otel.headersFromSecret is true:
+    otelHeaders: OTEL_EXPORTER_OTLP_HEADERS
+
+butterfly:
+  hostname: "" # required, e.g. butterfly.apps.example.com (no scheme, no path)
+  environment: prod # DATAFOLD_ENV: dev | test | stag | prod
+  logLevel: INFO
+  # Trusted proxies for X-Forwarded-*: the addresses the router connects to
+  # the server pods from. Required. With the default IngressController
+  # (LoadBalancerService) that is the cluster network:
+  #   oc get network.config cluster -o jsonpath='{.spec.clusterNetwork[*].cidr}'
+  # With HostNetwork routers, the node network.
+  forwardedAllowIps: ""
+  extraEnv: {} # NAME: value, added to every role; wins over the chart's own
+
+  # The Datafold-internal admin panel. Leave null unless Datafold asked you to.
+  sudo: null
+  # sudo:
+  #   allowedEmails: [admin@example.com]
+
+  # The web tier: a fixed number of replicas behind the Route.
+  server:
+    instances: 2 # each replica may open ~210 database connections
+    cpu: "2" # request; no CPU limit
+    memoryMiB: 8192 # limit, and DATAFOLD_MEMORY_LIMIT_BYTES
+    memoryRequestMiB: null # null → memoryMiB
+    webWorkers: 4
+    terminationGracePeriodSeconds: 30
+
+  # Worker classes, one Deployment each (`<release>-worker-<class>`), all floor
+  # workers at a fixed count. Same rules as the Terraform modules: with more
+  # than one class every class names its queues, a queue belongs to one class,
+  # and exactly one class (the scheduler class) serves `io`, together with
+  # `orchestration`. Helm merges your values into these key by key: to drop a
+  # default class, set it to null (`thunderbolt: null`).
+  # `instances` 2 or more runs several pods of a class, which take over each
+  # other's work when one stops; the chart then adds a PodDisruptionBudget,
+  # and the pods prefer different nodes (README → Worker availability).
+  workers:
+    # Crons, short work, the parents that mostly wait, and KG builds.
+    scheduler:
+      queues: io,orchestration,monitors,compute,highmem
+      instances: 1
+      cpu: "2"
+      memoryMiB: 8192
+      memoryRequestMiB: null
+      livenessPort: 8091
+      scratch: { data: 20Gi, lib: 10Gi, tmp: 10Gi }
+    # Every diff: memory and disk for spill.
+    diffs:
+      queues: storage,storagehigh,warehouse
+      instances: 1
+      cpu: "4"
+      memoryMiB: 30720
+      memoryRequestMiB: null
+      livenessPort: 8091
+      scratch: { data: 180Gi, lib: 20Gi, tmp: 10Gi }
+    # Thunderbolt agent runs and goal runs; a repo clone each.
+    thunderbolt:
+      queues: thunderbolt,ci
+      instances: 1
+      cpu: "2"
+      memoryMiB: 16384
+      memoryRequestMiB: null
+      livenessPort: 8091
+      scratch: { data: 20Gi, lib: 30Gi, tmp: 10Gi }
+
+  # The schema migration. On an upgrade it runs next to the running release,
+  # so the cluster needs room for it.
+  migrate:
+    # true: a Helm pre-install / pre-upgrade hook (`<release>-migrate`); the
+    # server and the workers roll only after it has finished. For `helm
+    # install`, Flux's helm-controller and Argo CD.
+    # false: an ordinary Job, `<release>-migrate-<hash of its pod template>`,
+    # so that every change is a new Job, and the server and the workers wait
+    # in an init container (`wait-for-schema`) until the schema is at the
+    # image's head. For `helm template` applied with `oc apply` or a GitOps
+    # tool that runs no Helm hooks (README → Install without Helm).
+    hook: true
+    cpu: "1"
+    memoryMiB: 2048
+    memoryRequestMiB: null
+    activeDeadlineSeconds: 1800
+
+# Logs always go to stdout, one JSON object per line. OTLP export happens only
+# with an endpoint, configured by the standard OTEL_* variables.
+otel:
+  endpoint: "" # OTEL_EXPORTER_OTLP_ENDPOINT, e.g. http://otel-collector.observability:4318
+  headersFromSecret: false # OTEL_EXPORTER_OTLP_HEADERS from secrets.keys.otelHeaders
+  resourceAttributes: {} # merged over deployment.environment.name and datafold.deployment
+  env: {} # any other OTEL_* variable
+
+# How users reach the server. HTTPS only: plain HTTP is redirected.
+expose:
+  type: route # route | ingress | none
+  route:
+    # edge: the router terminates TLS (its default certificate unless one
+    # is given below). reencrypt is not offered: the server listens on HTTP.
+    termination: edge
+    # haproxy.router.openshift.io/timeout. The router's default is 30s,
+    # shorter than some Butterfly requests.
+    timeout: 900s
+    # A kubernetes.io/tls Secret in the namespace (OpenShift 4.16+). The chart
+    # grants the router read access to that one Secret. Empty: the router's
+    # default certificate, which covers *.apps.<cluster domain>.
+    externalCertificateSecret: ""
+    routerServiceAccount: system:serviceaccount:openshift-ingress:router
+    labels: {} # e.g. for router sharding
+    annotations: {}
+  ingress:
+    className: ""
+    tlsSecret: "" # required with type ingress
+    annotations: {}
+
+# NetworkPolicies (CIS 5.3.2). Ingress: deny everything in the namespace
+# except the router to the server's port. Egress is open unless rules are given
+# (the database and the warehouses are outside the cluster).
+networkPolicy:
+  enabled: true
+  # The router's namespace. This label is on openshift-ingress with
+  # OVN-Kubernetes. Use the labels of your own ingress controller's namespace
+  # when the router is not OpenShift's.
+  routerNamespaceSelector:
+    matchLabels:
+      policy-group.network.openshift.io/ingress: ""
+  # Extra ingress sources for the server (for example a monitoring namespace).
+  extraServerIngressFrom: []
+  egress:
+    enabled: false # true: only DNS plus the rules below
+    to: [] # NetworkPolicy egress rules, e.g. the database's CIDR on 5432
+
+# Security context constraint. Empty: the cluster's default (restricted-v2).
+# A name: the chart grants its ServiceAccounts `use` on that one SCC (a Role
+# with resourceNames, no wildcard) and asks for it with the
+# openshift.io/required-scc pod annotation (OpenShift 4.14+).
+scc:
+  name: ""
+  requirePodAnnotation: true
+
+# One ServiceAccount per workload (server, workers, migrate), with no API token
+# mounted: Butterfly does not call the Kubernetes API.
+serviceAccounts:
+  annotations: {}
+
+# Cells: the sandbox (bubblewrap) that every agent command, environment,
+# quality gate, hook and custom tool runs in. On by default. The worker classes
+# that run such work (those serving `orchestration`, `thunderbolt` or `ci`, or
+# every queue) run under the SCC of `mode`, with the runtime's seccomp filter
+# off on the worker container. Both modes need a cluster administrator (the
+# SCC, and `use` of it for whoever installs) and a namespace whose Pod Security
+# level allows an unconfined seccomp profile: README → Cells, which also
+# explains the trade-off of each mode.
+# false: no cells. The pods then run as everywhere else, and agents refuse
+# every command that must run in a cell (no fallback outside one).
+cells:
+  enabled: true
+  # nested-container: OpenShift's own SCC, with a user namespace per pod
+  #   (`hostUsers: false`) and `uid` as the user. OpenShift 4.20 or newer.
+  # custom-scc: an SCC that a cluster administrator creates from
+  #   scc/butterfly-cells.yaml: no user namespace, the project's arbitrary UID,
+  #   SELinux type container_engine_t. OpenShift 4.14 or newer; for clusters
+  #   without pod user namespaces (4.19 and older).
+  mode: nested-container
+  scc: "" # empty: nested-container, or butterfly-cells with mode custom-scc
+  uid: 1000 # nested-container only: the image's user, inside the SCC's UID range (0–65534)
+  # One class only: `cells: true` or `cells: false` in butterfly.workers.<class>
+  # overrides what its queues decide.
+
+# Worker scratch at /data and /var/lib/datafold (chunked-diff spill, DuckDB,
+# repo checkouts), sized per class by `scratch.data` and `scratch.lib`.
+# `scratch.tmp` is the class's /tmp with readOnlyRootFilesystem: always an
+# emptyDir (Python environments for agents, temporary files), 10Gi when unset. Per pod, deleted with the pod: nothing in it outlives the
+# work that wrote it.
+scratch:
+  type: ephemeral # ephemeral (a PVC per pod) | emptyDir (node disk, sizeLimit)
+  storageClassName: "" # empty: the cluster's default StorageClass
+
+# Until the image sets a writable HOME for an arbitrary UID, the chart mounts
+# an emptyDir as HOME (gunicorn's control socket, git's config). Harmless once
+# the image does it. Required with readOnlyRootFilesystem.
+writableHome:
+  enabled: true
+  path: /home/butterfly
+
+# Every container's root filesystem is read-only. What the app writes goes to
+# emptyDirs: HOME (writableHome), /tmp (1 GiB on the server and the migrate
+# Job, `scratch.tmp` of each worker class) and the workers' scratch at /data
+# and /var/lib/datafold (README → Read-only root filesystem).
+readOnlyRootFilesystem: true
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

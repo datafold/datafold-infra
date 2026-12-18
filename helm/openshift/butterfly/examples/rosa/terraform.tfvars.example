@@ -1,0 +1,9 @@
+region             = "us-east-1"
+vpc_id             = "vpc-0123456789abcdef0"
+private_subnet_ids = ["subnet-0123456789abcdef0", "subnet-0fedcba9876543210"]
+hostname           = "butterfly.apps.my-cluster.abcd.p3.openshiftapps.com"
+repository         = "123456789012.dkr.ecr.us-east-1.amazonaws.com/butterfly"
+image_tag          = "REPLACE_WITH_IMAGE_TAG"
+# kube_context     = "default/api-my-cluster-abcd-p3-openshiftapps-com:443/cluster-admin"
+# registry_auth: only if the cluster cannot pull the image without one. Pass it
+# from the environment rather than this file: export TF_VAR_registry_auth="$(cat dockerconfig.json)"

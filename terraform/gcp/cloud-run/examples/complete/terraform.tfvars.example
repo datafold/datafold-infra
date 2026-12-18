@@ -1,0 +1,18 @@
+# Copy to terraform.tfvars and fill in.
+project_id       = "my-project"
+region           = "us-central1"
+hostname         = "butterfly.example.com"
+image_repository = "us-central1-docker.pkg.dev/my-project/butterfly/butterfly"
+image_tag        = "REPLACE_WITH_TAG"
+
+# Upload first:
+#   gcloud compute ssl-certificates create butterfly-2026-10 --global \
+#     --project my-project --certificate fullchain.pem --private-key privkey.pem
+certificate_name = "butterfly-2026-10"
+
+# Phase 1: false. After `terraform output -json commands | jq -r .migrate | sh`
+# succeeds, set true and apply again.
+create_services = false
+
+# Optional: export to your OpenTelemetry Collector (omit = logs on stdout only).
+# otel_endpoint = "http://otel-collector.internal:4318"

@@ -1,0 +1,103 @@
+{{/*
+HTTPS only. The Route terminates TLS at the router (edge) and redirects
+plain HTTP; the router sets X-Forwarded-Proto, which the server trusts from
+butterfly.forwardedAllowIps.
+*/}}
+{{- $sel := dict "ctx" . "component" "server" }}
+{{- $e := .Values.expose }}
+{{- if eq $e.type "route" }}
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: {{ include "butterfly.fullname" . }}
+  labels:
+    {{- include "butterfly.componentLabels" $sel | nindent 4 }}
+    {{- with $e.route.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  annotations:
+    haproxy.router.openshift.io/timeout: {{ $e.route.timeout | quote }}
+    {{- with $e.route.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  host: {{ .Values.butterfly.hostname }}
+  to:
+    kind: Service
+    name: {{ include "butterfly.fullname" . }}-server
+    weight: 100
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+    {{- with $e.route.externalCertificateSecret }}
+    externalCertificate:
+      name: {{ . }}
+    {{- end }}
+  wildcardPolicy: None
+{{- with $e.route.externalCertificateSecret }}
+---
+# The router reads the certificate Secret itself: get, list and watch on that
+# one Secret, nothing else (CIS 5.1.2).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "butterfly.fullname" $ }}-route-certificate
+  labels:
+    {{- include "butterfly.componentLabels" $sel | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: [{{ . | quote }}]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "butterfly.fullname" $ }}-route-certificate
+  labels:
+    {{- include "butterfly.componentLabels" $sel | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "butterfly.fullname" $ }}-route-certificate
+subjects:
+  {{- $parts := splitList ":" $e.route.routerServiceAccount }}
+  - kind: ServiceAccount
+    namespace: {{ index $parts 2 }}
+    name: {{ index $parts 3 }}
+{{- end }}
+{{- else if eq $e.type "ingress" }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "butterfly.fullname" . }}
+  labels:
+    {{- include "butterfly.componentLabels" $sel | nindent 4 }}
+  annotations:
+    # Read by OpenShift when it turns the Ingress into a Route.
+    route.openshift.io/termination: edge
+    haproxy.router.openshift.io/timeout: {{ $e.route.timeout | quote }}
+    {{- with $e.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- with $e.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  tls:
+    - hosts: [{{ .Values.butterfly.hostname | quote }}]
+      secretName: {{ $e.ingress.tlsSecret }}
+  rules:
+    - host: {{ .Values.butterfly.hostname }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "butterfly.fullname" . }}-server
+                port:
+                  name: http
+{{- end }}

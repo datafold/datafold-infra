@@ -1,0 +1,5 @@
+region          = "us-east-1"
+hostname        = "butterfly.example.com"
+repository_url  = "123456789012.dkr.ecr.us-east-1.amazonaws.com/butterfly"
+image_tag       = "REPLACE_WITH_IMAGE_TAG"
+create_services = false # set to true after the migrate task succeeded

@@ -1,0 +1,19 @@
+region          = "us-east-1"
+name            = "butterfly"
+hostname        = "butterfly.example.com"
+repository_url  = "123456789012.dkr.ecr.us-east-1.amazonaws.com/butterfly"
+image_tag       = "REPLACE_WITH_IMAGE_TAG"
+certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+ingress_cidrs   = ["203.0.113.0/24"] # your office / VPN range, or 0.0.0.0/0
+create_services = false              # set to true after the migrate task succeeded
+
+tags = {
+  Project     = "butterfly"
+  Environment = "prod"
+  Owner       = "platform-team"
+  Terraform   = "true"
+}
+
+# Optional: export to your own OpenTelemetry Collector instead of the module's
+# (omit = the module's collector, metrics to Amazon Managed Service for Prometheus).
+# otel_endpoint = "http://otel-collector.internal:4318"

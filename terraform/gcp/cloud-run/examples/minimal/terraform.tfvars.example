@@ -1,0 +1,10 @@
+# Copy to terraform.tfvars and fill in.
+project_id       = "my-project"
+region           = "us-central1"
+hostname         = "butterfly.example.com"
+image_repository = "us-central1-docker.pkg.dev/my-project/butterfly/butterfly"
+image_tag        = "REPLACE_WITH_TAG"
+
+# Phase 1: false. After `terraform output -json commands | jq -r .migrate | sh`
+# succeeds, set true and apply again.
+create_services = false

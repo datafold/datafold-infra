@@ -1,0 +1,62 @@
+# The same contract for the migrate Job (security_test.yaml covers the Deployments).
+# The OpenShift contract: no pod asks for a fixed UID, GID or fsGroup, every
+# container drops all capabilities, no API token is mounted, and every
+# workload has its own ServiceAccount.
+suite: security (migrate)
+templates:
+  - templates/migrate-job.yaml
+values:
+  - ../examples/minimal/values.yaml
+tests:
+  - it: sets no fixed user, group or fsGroup on any pod
+    asserts:
+      - notExists:
+          path: spec.template.spec.securityContext.runAsUser
+      - notExists:
+          path: spec.template.spec.securityContext.runAsGroup
+      - notExists:
+          path: spec.template.spec.securityContext.fsGroup
+      - equal:
+          path: spec.template.spec.securityContext.runAsNonRoot
+          value: true
+      - equal:
+          path: spec.template.spec.securityContext.seccompProfile.type
+          value: RuntimeDefault
+
+  - it: drops every capability and blocks escalation in every container
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.capabilities.drop
+          value: ["ALL"]
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation
+          value: false
+      - notExists:
+          path: spec.template.spec.containers[0].securityContext.runAsUser
+      - notExists:
+          path: spec.template.spec.containers[0].securityContext.privileged
+
+  - it: mounts no ServiceAccount token
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+
+  - it: asks for a named SCC only when scc.name is set
+    set:
+      scc.name: hardened
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["openshift.io/required-scc"]
+          value: hardened
+
+  - it: asks for no SCC by default
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations["openshift.io/required-scc"]
+
+  - it: runs the migration under the migrate ServiceAccount
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: RELEASE-NAME-butterfly-migrate

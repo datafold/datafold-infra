@@ -1,0 +1,158 @@
+{{/*
+One Deployment per worker class, all floor workers: DATAFOLD_WORKER_ROLE =
+floor, DATAFOLD_WORKER_POOL = <class>, the class's DATAFOLD_DBOS_QUEUES. Never
+DATAFOLD_EXECUTOR_ID: every process takes a unique id, and its Postgres lease
+hands a stopped pod's work to the workers still running.
+
+A rollout starts the new pods beside the old ones (maxSurge 100 %,
+maxUnavailable 0), so the class's queues are never unserved. On SIGTERM the
+worker drains for up to 90 s inside the 120 s grace period.
+
+`instances` above 1 runs several pods of a class: each runs the class's
+queue slots, and every worker re-enqueues the work of a pod whose Postgres
+lease has been gone for ~45 s, so a pod that dies hands its work over. The
+pods prefer different nodes (a soft anti-affinity, podSpecCommon "spread"),
+and a PodDisruptionBudget lets one go at a time.
+*/}}
+{{- range $class, $w := .Values.butterfly.workers }}
+{{- $component := printf "worker-%s" $class }}
+{{- $cells := include "butterfly.workerCells" (dict "ctx" $ "worker" $w) }}
+{{- $sel := dict "ctx" $ "component" $component }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "butterfly.fullname" $ }}-{{ $component }}
+  labels:
+    {{- include "butterfly.componentLabels" $sel | nindent 4 }}
+    butterfly.datafold.com/worker-class: {{ $class }}
+spec:
+  replicas: {{ int $w.instances }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 100%
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "butterfly.selectorLabels" $sel | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "butterfly.selectorLabels" $sel | nindent 8 }}
+        butterfly.datafold.com/worker-class: {{ $class }}
+        {{- with $.Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with include "butterfly.podAnnotations" (dict "ctx" $ "cells" $cells) }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- include "butterfly.podSpecCommon" (dict "ctx" $ "component" "worker" "cells" $cells "spread" $sel) | nindent 6 }}
+      terminationGracePeriodSeconds: 120
+      # The scratch volumes start empty and owned by the pod's fsGroup; this
+      # makes the directories the worker expects.
+      initContainers:
+        - name: init-dirs
+          image: {{ include "butterfly.image" $ }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command: [install, -d, -m, "2775", /data/duckdb, /data/chunked_diff, /data/replication, /var/lib/datafold/repos]
+          securityContext:
+            {{- include "butterfly.containerSecurityContext" $ | nindent 12 }}
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 128Mi }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: lib, mountPath: /var/lib/datafold }
+        {{- with include "butterfly.waitForSchema" $ }}
+        {{- . | trim | nindent 8 }}
+        {{- end }}
+      containers:
+        - name: worker
+          image: {{ include "butterfly.image" $ }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          args: ["dbos_worker"]
+          ports:
+            - name: liveness
+              containerPort: {{ int $w.livenessPort }}
+          env:
+            {{- $extra := dict
+                "DATAFOLD_MEMORY_LIMIT_BYTES" (include "butterfly.memoryBytes" $w.memoryMiB)
+                "DATAFOLD_WORKER_ROLE" "floor"
+                "DATAFOLD_WORKER_POOL" $class
+                "DATAFOLD_WORKER_LIVENESS_PORT" (toString (int $w.livenessPort)) }}
+            {{- if $w.queues }}
+            {{- $_ := set $extra "DATAFOLD_DBOS_QUEUES" (nospace $w.queues) }}
+            {{- end }}
+            {{- include "butterfly.env" (dict "ctx" $ "extra" $extra) | trim | nindent 12 }}
+          # /livez: 200 while the crons fire, 503 after 300 s without one.
+          startupProbe:
+            httpGet: { path: /livez, port: liveness }
+            periodSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: { path: /livez, port: liveness }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          securityContext:
+            {{- if $cells }}
+            {{- include "butterfly.cellContainerSecurityContext" $ | nindent 12 }}
+            {{- else }}
+            {{- include "butterfly.containerSecurityContext" $ | nindent 12 }}
+            {{- end }}
+          resources:
+            {{- include "butterfly.resources" $w | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: lib, mountPath: /var/lib/datafold }
+            {{- include "butterfly.writableMounts" $ | trim | nindent 12 }}
+      volumes:
+        {{- range $vol := list "data" "lib" }}
+        {{- $size := get $w.scratch $vol }}
+        - name: {{ $vol }}
+          {{- if eq $.Values.scratch.type "ephemeral" }}
+          ephemeral:
+            volumeClaimTemplate:
+              metadata:
+                labels:
+                  {{- include "butterfly.selectorLabels" $sel | nindent 18 }}
+              spec:
+                accessModes: ["ReadWriteOnce"]
+                {{- with $.Values.scratch.storageClassName }}
+                storageClassName: {{ . }}
+                {{- end }}
+                resources:
+                  requests:
+                    storage: {{ $size }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: {{ $size }}
+          {{- end }}
+        {{- end }}
+        {{- include "butterfly.writableVolumes" (dict "ctx" $ "tmp" ($w.scratch.tmp | default "10Gi")) | trim | nindent 8 }}
+{{- if gt (int $w.instances) 1 }}
+---
+# More than one pod of the class: at most one away at a time during a drain
+# or a cluster upgrade. The others keep serving the class's queues, and take
+# over the work of a pod that stopped once its Postgres lease expires. A pod
+# that is not Ready can always be evicted, so a class whose pods are all
+# failing does not block a drain.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "butterfly.fullname" $ }}-{{ $component }}
+  labels:
+    {{- include "butterfly.componentLabels" $sel | nindent 4 }}
+    butterfly.datafold.com/worker-class: {{ $class }}
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "butterfly.selectorLabels" $sel | nindent 6 }}
+{{- end }}
+{{- end }}

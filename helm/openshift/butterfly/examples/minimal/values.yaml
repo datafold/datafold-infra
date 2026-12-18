@@ -1,0 +1,21 @@
+# The smallest working values: an image in your registry, a Secret you made in
+# the namespace, a hostname under the router's domain and the trusted proxy
+# range. Every other value keeps its default (values.yaml).
+#
+#   oc new-project butterfly
+#   oc -n butterfly create secret generic butterfly \
+#     --from-literal=DATAFOLD_DATABASE_URL='postgresql://butterfly:…@db.example.com:5432/butterfly?sslmode=require' \
+#     --from-literal=DATAFOLD_DB_ENCRYPTION_KEY="$(openssl rand -hex 32)" \
+#     --from-literal=DATAFOLD_INSTALL_PASSWORD="$(openssl rand -hex 16)"
+#   helm upgrade --install butterfly ../.. -n butterfly -f values.yaml --timeout 30m
+
+image:
+  repository: registry.example.com/datafold/butterfly
+  tag: 20261201-120000-0123456789
+
+secrets:
+  existingSecret: butterfly
+
+butterfly:
+  hostname: butterfly.apps.example.com
+  forwardedAllowIps: 10.128.0.0/14

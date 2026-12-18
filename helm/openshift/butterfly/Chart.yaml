@@ -1,0 +1,17 @@
+apiVersion: v2
+name: butterfly
+description: Datafold Butterfly on OpenShift (server, floor workers and the
+  migrate job) under the restricted-v2 SCC or a stricter one.
+type: application
+# Managed by release-please (docs/releasing.md); do not edit by hand.
+version: 1.0.0
+# The chart does not pin an image: image.tag (or image.digest) is required.
+appVersion: "master"
+kubeVersion: ">= 1.27.0-0"
+keywords:
+  - datafold
+  - butterfly
+  - openshift
+home: https://github.com/datafold/datafold-infra
+sources:
+  - https://github.com/datafold/datafold-infra/tree/main/helm/openshift/butterfly

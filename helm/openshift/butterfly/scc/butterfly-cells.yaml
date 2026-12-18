@@ -1,0 +1,67 @@
+# The SCC for cells.mode custom-scc: the worker classes that build agent
+# cells, on clusters without pod user namespaces (OpenShift 4.19 and older).
+# A cluster administrator creates it once per cluster:
+#
+#   oc apply -f scc/butterfly-cells.yaml
+#
+# The chart never creates it. Nobody may use it until a Role grants `use`: the
+# chart grants it to one ServiceAccount, `<release>-worker-cells`, which only
+# the cell classes run under (README → Cells).
+#
+# It is restricted-v2 with three differences, all needed to build a cell:
+#   - seccompProfiles also allows `unconfined`: the runtime's default profile
+#     refuses the namespaces a cell is made of. The chart sets it on the
+#     worker container only; the pod and its init container keep
+#     runtime/default.
+#   - seLinuxContext sets the type `container_engine_t`, OpenShift's domain
+#     for container engines inside a pod: `container_t` refuses the mounts a
+#     cell is made of. The MCS level still comes from the namespace.
+#   - allowedCapabilities is empty: restricted-v2 lets a pod add
+#     NET_BIND_SERVICE; this one lets it add nothing.
+#
+# Everything else is restricted-v2: the project's UID range (MustRunAsRange),
+# no host namespaces, ports or paths, no privileged container, no privilege
+# escalation, every capability dropped. Volumes: only the two types the cell
+# workers mount (emptyDir, and `ephemeral` for scratch.type ephemeral); no
+# Secret, ConfigMap or service account token is mounted.
+apiVersion: security.openshift.io/v1
+kind: SecurityContextConstraints
+metadata:
+  name: butterfly-cells
+  annotations:
+    kubernetes.io/description: >-
+      restricted-v2 plus an unconfined seccomp profile and the SELinux type
+      container_engine_t, for the Butterfly workers that build agent sandboxes
+      (cells) with bubblewrap. No added capabilities, no privilege escalation,
+      the project's UID range, no host access.
+allowHostDirVolumePlugin: false
+allowHostIPC: false
+allowHostNetwork: false
+allowHostPID: false
+allowHostPorts: false
+allowPrivilegeEscalation: false
+allowPrivilegedContainer: false
+allowedCapabilities: []
+defaultAddCapabilities: []
+requiredDropCapabilities:
+  - ALL
+readOnlyRootFilesystem: false
+runAsUser:
+  type: MustRunAsRange
+fsGroup:
+  type: MustRunAs
+supplementalGroups:
+  type: RunAsAny
+seLinuxContext:
+  type: MustRunAs
+  seLinuxOptions:
+    type: container_engine_t
+seccompProfiles:
+  - runtime/default
+  - unconfined
+volumes:
+  - emptyDir
+  - ephemeral
+users: []
+groups: []
+priority: null

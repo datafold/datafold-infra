@@ -1,0 +1,97 @@
+{{- if .Values.scc.name }}
+{{/*
+`use` of one named SCC for the chart's ServiceAccounts: a Role with
+resourceNames (no wildcard, CIS 5.1.3), bound in this namespace only. The
+Role and the migrate account's binding are hooks, so the migrate Job can use
+the SCC on the first install (also with butterfly.migrate.hook false, see
+butterfly.migrateHookAnnotations); the binding of the server and the workers
+is an ordinary resource.
+*/}}
+{{- $role := printf "%s-scc" (include "butterfly.fullname" .) }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $role }}
+  labels:
+    {{- include "butterfly.labels" . | nindent 4 }}
+  annotations:
+    {{- include "butterfly.migrateHookAnnotations" (dict "ctx" . "weight" "-10") | nindent 4 }}
+rules:
+  - apiGroups: ["security.openshift.io"]
+    resources: ["securitycontextconstraints"]
+    resourceNames: [{{ .Values.scc.name | quote }}]
+    verbs: ["use"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $role }}-migrate
+  labels:
+    {{- include "butterfly.componentLabels" (dict "ctx" . "component" "migrate") | nindent 4 }}
+  annotations:
+    {{- include "butterfly.migrateHookAnnotations" (dict "ctx" . "weight" "-9") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $role }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "butterfly.serviceAccountName" (dict "ctx" . "component" "migrate") }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $role }}
+  labels:
+    {{- include "butterfly.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $role }}
+subjects:
+  {{- range $component := list "server" "worker" }}
+  - kind: ServiceAccount
+    name: {{ include "butterfly.serviceAccountName" (dict "ctx" $ "component" $component) }}
+    namespace: {{ $.Release.Namespace }}
+  {{- end }}
+{{- end }}
+{{- if include "butterfly.anyCells" . }}
+{{/*
+`use` of the cells SCC for the ServiceAccount of the classes that build cells
+(their pods ask for it with openshift.io/required-scc): the worker account, or
+with cells.mode custom-scc the cell classes' own account. An ordinary
+resource, not a hook: the migrate Job never builds a cell, and a `helm
+rollback` takes the grant back with the pods that used it. Creating it takes
+`use` of that SCC yourself (RBAC's escalation check): a cluster administrator
+installs, or grants it first (README → Cells).
+*/}}
+{{- $role := printf "%s-scc-cells" (include "butterfly.fullname" .) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $role }}
+  labels:
+    {{- include "butterfly.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["security.openshift.io"]
+    resources: ["securitycontextconstraints"]
+    resourceNames: [{{ include "butterfly.cellsScc" . | quote }}]
+    verbs: ["use"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $role }}
+  labels:
+    {{- include "butterfly.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $role }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "butterfly.serviceAccountName" (dict "ctx" . "component" (include "butterfly.cellsComponent" .)) }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

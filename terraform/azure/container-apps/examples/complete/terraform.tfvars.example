@@ -1,0 +1,25 @@
+subscription_id     = "00000000-0000-0000-0000-000000000000"
+location            = "eastus2"
+resource_group_name = "butterfly-rg"
+hostname            = "butterfly.example.com"
+
+registry_login_server = "myregistry.azurecr.io"
+registry_repository   = "datafold/butterfly"
+image_tag             = "REPLACE_ME"
+acr_id                = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/registry-rg/providers/Microsoft.ContainerRegistry/registries/myregistry"
+
+tags = {
+  environment = "production"
+  owner       = "data-platform"
+}
+
+# Phase 1: false. Run the migrate job (`terraform output commands`), then true.
+create_services = false
+
+# Phase 3: upload the certificate (`terraform output commands` → certificate_upload)
+# once the TXT and CNAME from `terraform output dns_records` resolve, then set:
+# certificate_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/butterfly-rg/providers/Microsoft.App/managedEnvironments/butterfly-env/certificates/butterfly-example-com"
+
+# Optional: export to your own OpenTelemetry Collector instead of Azure Monitor
+# (omit = the module's collector sends logs, metrics and traces to Azure Monitor).
+# otel_endpoint = "http://otel-collector.internal:4318"

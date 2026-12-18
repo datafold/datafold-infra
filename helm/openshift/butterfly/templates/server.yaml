@@ -1,0 +1,127 @@
+{{/*
+The web tier: gunicorn on :5000, the API and the SPA. Stateless: it mounts
+no volume except the writable HOME (values.yaml → writableHome).
+*/}}
+{{- $s := .Values.butterfly.server }}
+{{- $sel := dict "ctx" . "component" "server" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "butterfly.fullname" . }}-server
+  labels:
+    {{- include "butterfly.componentLabels" $sel | nindent 4 }}
+spec:
+  replicas: {{ int $s.instances }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "butterfly.selectorLabels" $sel | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "butterfly.selectorLabels" $sel | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with include "butterfly.podAnnotations" . }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- include "butterfly.podSpecCommon" $sel | nindent 6 }}
+      terminationGracePeriodSeconds: {{ int $s.terminationGracePeriodSeconds }}
+      # On different nodes when the cluster can; ScheduleAnyway, so a small
+      # cluster still runs every replica.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "butterfly.selectorLabels" $sel | nindent 14 }}
+      {{- with include "butterfly.waitForSchema" . }}
+      initContainers:
+        {{- . | trim | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: server
+          image: {{ include "butterfly.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["server"]
+          ports:
+            - name: http
+              containerPort: 5000
+          env:
+            {{- include "butterfly.env" (dict "ctx" . "extra" (dict
+                "PORT" "5000"
+                "DATAFOLD_MEMORY_LIMIT_BYTES" (include "butterfly.memoryBytes" $s.memoryMiB)
+                "DATAFOLD_WEB_WORKERS" $s.webWorkers)) | trim | nindent 12 }}
+          # /livez touches nothing; /readyz does one bounded `SELECT 1`. The
+          # startup probe is generous: the first request waits for the
+          # preloaded OpenAPI schema (40–60 s).
+          startupProbe:
+            httpGet: { path: /livez, port: http }
+            periodSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: { path: /livez, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            {{- include "butterfly.containerSecurityContext" . | nindent 12 }}
+          # The memory limit is load-bearing: the app sizes in-memory work
+          # from it (DATAFOLD_MEMORY_LIMIT_BYTES). No CPU limit.
+          resources:
+            {{- include "butterfly.resources" $s | nindent 12 }}
+          {{- with include "butterfly.writableMounts" . }}
+          volumeMounts:
+            {{- . | trim | nindent 12 }}
+          {{- end }}
+      {{- with include "butterfly.writableVolumes" (dict "ctx" . "tmp" "1Gi") }}
+      volumes:
+        {{- . | trim | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "butterfly.fullname" . }}-server
+  labels:
+    {{- include "butterfly.componentLabels" $sel | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "butterfly.selectorLabels" $sel | nindent 4 }}
+  ports:
+    - name: http
+      port: 5000
+      targetPort: http
+{{- if gt (int $s.instances) 1 }}
+---
+# At most one replica away at a time during a drain or a cluster upgrade. A
+# pod that is not Ready can always be evicted, so a server whose pods are all
+# failing does not block a drain.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "butterfly.fullname" . }}-server
+  labels:
+    {{- include "butterfly.componentLabels" $sel | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "butterfly.selectorLabels" $sel | nindent 6 }}
+{{- end }}

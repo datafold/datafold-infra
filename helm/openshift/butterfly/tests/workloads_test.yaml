@@ -1,0 +1,252 @@
+suite: workloads
+values:
+  - ../examples/minimal/values.yaml
+tests:
+  - it: makes one Deployment per default worker class
+    template: templates/workers.yaml
+    asserts:
+      - hasDocuments:
+          count: 3
+
+  - it: runs every worker as a floor worker of its class with its queues
+    template: templates/workers.yaml
+    documentSelector: { path: metadata.name, value: RELEASE-NAME-butterfly-worker-diffs }
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: DATAFOLD_WORKER_ROLE, value: floor }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: DATAFOLD_WORKER_POOL, value: diffs }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: DATAFOLD_DBOS_QUEUES, value: "storage,storagehigh,warehouse" }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: DATAFOLD_MEMORY_LIMIT_BYTES, value: "32212254720" }
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: { name: DATAFOLD_EXECUTOR_ID }
+          any: true
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 120
+      - equal:
+          path: spec.strategy.rollingUpdate
+          value: { maxSurge: 100%, maxUnavailable: 0 }
+      - equal:
+          path: spec.template.spec.volumes[0].ephemeral.volumeClaimTemplate.spec.resources.requests.storage
+          value: 180Gi
+
+  - it: drops a default class set to null
+    template: templates/workers.yaml
+    set:
+      butterfly.workers.thunderbolt: null
+      butterfly.workers.scheduler.queues: io,orchestration,monitors,compute,highmem,thunderbolt,ci
+    asserts:
+      - hasDocuments:
+          count: 2
+
+  - it: uses emptyDir scratch when asked
+    template: templates/workers.yaml
+    set:
+      scratch.type: emptyDir
+    documentIndex: 0
+    asserts:
+      - exists:
+          path: spec.template.spec.volumes[0].emptyDir.sizeLimit
+
+  - it: forces HTTPS, sets the host and reads the secrets from the existing Secret
+    template: templates/server.yaml
+    documentSelector: { path: kind, value: Deployment }
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: DATAFOLD_ENFORCE_HTTPS, value: "true" }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: DATAFOLD_HOST, value: "https://butterfly.apps.example.com" }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATAFOLD_DATABASE_URL
+            valueFrom: { secretKeyRef: { name: butterfly, key: DATAFOLD_DATABASE_URL } }
+      - equal:
+          path: spec.replicas
+          value: 2
+
+  - it: lets extraEnv win over the chart's values
+    template: templates/server.yaml
+    documentSelector: { path: kind, value: Deployment }
+    set:
+      butterfly.extraEnv:
+        DATAFOLD_WEB_WORKERS: "8"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: DATAFOLD_WEB_WORKERS, value: "8" }
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: { name: DATAFOLD_WEB_WORKERS, value: "4" }
+
+  - it: makes a PodDisruptionBudget only with more than one server
+    template: templates/server.yaml
+    set:
+      butterfly.server.instances: 1
+    asserts:
+      - hasDocuments:
+          count: 2
+
+  - it: "two servers (the default): a PodDisruptionBudget, one Ready pod away at a time"
+    template: templates/server.yaml
+    asserts:
+      - hasDocuments:
+          count: 3
+      - equal:
+          path: spec
+          value:
+            maxUnavailable: 1
+            unhealthyPodEvictionPolicy: AlwaysAllow
+            selector:
+              matchLabels:
+                app.kubernetes.io/name: butterfly
+                app.kubernetes.io/instance: RELEASE-NAME
+                app.kubernetes.io/component: server
+        documentSelector: { path: kind, value: PodDisruptionBudget }
+
+  - it: pins the image by digest when one is given
+    template: templates/migrate-job.yaml
+    set:
+      image.digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.example.com/datafold/butterfly@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
+  - it: runs the migration as a hook before the services
+    template: templates/migrate-job.yaml
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-install,pre-upgrade
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: ["migrate"]
+
+  - it: lets the migration request less memory than its limit
+    template: templates/migrate-job.yaml
+    set:
+      butterfly.migrate.memoryMiB: 2048
+      butterfly.migrate.memoryRequestMiB: 512
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests: { cpu: "1", memory: 512Mi }
+            limits: { memory: 2Gi }
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: DATAFOLD_MEMORY_LIMIT_BYTES, value: "2147483648" }
+
+  - it: exposes HTTPS only through an edge Route that redirects HTTP
+    template: templates/expose.yaml
+    asserts:
+      - isKind:
+          of: Route
+      - equal:
+          path: spec.tls
+          value: { termination: edge, insecureEdgeTerminationPolicy: Redirect }
+      - equal:
+          path: metadata.annotations["haproxy.router.openshift.io/timeout"]
+          value: 900s
+
+  - it: admits only the router to the server, and denies other ingress
+    template: templates/networkpolicy.yaml
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: spec.ingress[0].from[0].namespaceSelector.matchLabels
+          value: { "policy-group.network.openshift.io/ingress": "" }
+        documentIndex: 1
+      - notExists:
+          path: spec.ingress
+        documentIndex: 0
+
+  - it: "one instance per class (the default): no PodDisruptionBudget"
+    template: templates/workers.yaml
+    asserts:
+      - hasDocuments:
+          count: 3
+      - isKind:
+          of: Deployment
+
+  - it: "two instances of a class: a PodDisruptionBudget for that class, one Ready pod away at a time"
+    template: templates/workers.yaml
+    set:
+      butterfly.workers.diffs.instances: 2
+    asserts:
+      - hasDocuments:
+          count: 4
+      - equal:
+          path: spec
+          value:
+            maxUnavailable: 1
+            unhealthyPodEvictionPolicy: AlwaysAllow
+            selector:
+              matchLabels:
+                app.kubernetes.io/name: butterfly
+                app.kubernetes.io/instance: RELEASE-NAME
+                app.kubernetes.io/component: worker-diffs
+        documentSelector: { path: kind, value: PodDisruptionBudget }
+
+  - it: spreads the pods of each class over nodes, softly
+    template: templates/workers.yaml
+    documentSelector: { path: metadata.name, value: RELEASE-NAME-butterfly-worker-thunderbolt }
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity
+          value:
+            podAntiAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+                - weight: 100
+                  podAffinityTerm:
+                    topologyKey: kubernetes.io/hostname
+                    labelSelector:
+                      matchLabels:
+                        app.kubernetes.io/name: butterfly
+                        app.kubernetes.io/instance: RELEASE-NAME
+                        app.kubernetes.io/component: worker-thunderbolt
+
+  - it: keeps the node affinity from the values next to the anti-affinity
+    template: templates/workers.yaml
+    documentSelector: { path: metadata.name, value: RELEASE-NAME-butterfly-worker-scheduler }
+    set:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: node-role.kubernetes.io/worker, operator: Exists }]
+    asserts:
+      - exists:
+          path: spec.template.spec.affinity.nodeAffinity
+      - exists:
+          path: spec.template.spec.affinity.podAntiAffinity
+
+  - it: lets the values replace the anti-affinity
+    template: templates/workers.yaml
+    documentSelector: { path: metadata.name, value: RELEASE-NAME-butterfly-worker-scheduler }
+    set:
+      affinity:
+        podAntiAffinity: {}
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity
+          value: { podAntiAffinity: {} }
+
+  - it: gives the server no anti-affinity (it spreads by topologySpreadConstraints)
+    template: templates/server.yaml
+    documentSelector: { path: kind, value: Deployment }
+    asserts:
+      - notExists:
+          path: spec.template.spec.affinity

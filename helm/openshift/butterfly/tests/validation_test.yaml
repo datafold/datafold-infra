@@ -1,0 +1,245 @@
+# Every check in templates/_validate.tpl, failing with its message.
+suite: validation
+templates:
+  - templates/serviceaccounts.yaml
+values:
+  - ../examples/minimal/values.yaml
+tests:
+  - it: accepts the minimal example
+    asserts:
+      - hasDocuments:
+          count: 3
+
+  - it: requires an image tag or digest
+    set:
+      image.tag: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: image.tag or image.digest is required
+
+  - it: requires the existing Secret
+    set:
+      secrets.existingSecret: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: secrets.existingSecret is required
+
+  - it: rejects a hostname with a scheme
+    set:
+      butterfly.hostname: https://butterfly.example.com
+    asserts:
+      - failedTemplate:
+          errorPattern: butterfly.hostname must be a lowercase DNS name
+
+  - it: rejects an unknown environment
+    set:
+      butterfly.environment: production
+    asserts:
+      - failedTemplate:
+          errorPattern: butterfly.environment must be one of
+
+  - it: requires the trusted proxy range
+    set:
+      butterfly.forwardedAllowIps: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: butterfly.forwardedAllowIps is required
+
+  - it: rejects a wildcard proxy range
+    set:
+      butterfly.forwardedAllowIps: "*"
+    asserts:
+      - failedTemplate:
+          errorPattern: must not be `\*`
+
+  - it: rejects zero servers
+    set:
+      butterfly.server.instances: 0
+    asserts:
+      - failedTemplate:
+          errorPattern: butterfly.server.instances must be a whole number
+
+  - it: rejects zero workers in a class
+    set:
+      butterfly.workers.diffs.instances: 0
+    asserts:
+      - failedTemplate:
+          errorPattern: butterfly.workers.diffs.instances must be a whole number
+
+  - it: rejects a queue served by two classes
+    set:
+      butterfly.workers.diffs.queues: storage,storagehigh,warehouse,ci
+    asserts:
+      - failedTemplate:
+          errorPattern: a queue may be served by one class only
+
+  - it: rejects a class without queues beside other classes
+    set:
+      butterfly.workers.diffs.queues: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: every class must set `queues`
+
+  - it: requires orchestration beside io
+    set:
+      butterfly.workers.scheduler.queues: io,monitors,compute,highmem
+      butterfly.workers.thunderbolt.queues: thunderbolt,ci,orchestration
+    asserts:
+      - failedTemplate:
+          errorPattern: must also name `orchestration`
+
+  - it: requires a class that serves io
+    set:
+      butterfly.workers.scheduler.queues: monitors,compute,highmem
+      butterfly.workers.thunderbolt.queues: thunderbolt,ci,io-free
+    asserts:
+      - failedTemplate:
+          errorPattern: exactly one class \(the scheduler class\) must serve `io`
+
+  - it: rejects a malformed queue entry
+    set:
+      butterfly.workers.diffs.queues: storage:0,storagehigh,warehouse
+    asserts:
+      - failedTemplate:
+          errorPattern: is a comma-separated list
+
+  - it: accepts one class with every queue
+    values:
+      - ../examples/minimal/values.yaml
+      - single-class.values.yaml
+    asserts:
+      - hasDocuments:
+          count: 3
+
+  - it: rejects passthrough TLS
+    set:
+      expose.route.termination: passthrough
+    asserts:
+      - failedTemplate:
+          errorPattern: expose.route.termination must be edge
+
+  - it: requires a TLS Secret for an Ingress
+    set:
+      expose.type: ingress
+    asserts:
+      - failedTemplate:
+          errorPattern: expose.ingress.tlsSecret is required
+
+  - it: rejects sudo without addresses
+    set:
+      butterfly.sudo:
+        allowedEmails: []
+    asserts:
+      - failedTemplate:
+          errorPattern: butterfly.sudo.allowedEmails must list at least one address
+
+  - it: requires cells.uid inside the user namespace's range
+    set:
+      cells.uid: 0
+    asserts:
+      - failedTemplate:
+          errorPattern: "cells.uid must be a whole number from 1 to 65534"
+
+  - it: refuses a cells.uid above 65534
+    set:
+      cells.uid: 1000850000
+    asserts:
+      - failedTemplate:
+          errorPattern: "cells.uid must be a whole number from 1 to 65534"
+
+  - it: requires cells.scc to be an SCC name
+    set:
+      cells.scc: "Not An SCC"
+    asserts:
+      - failedTemplate:
+          errorPattern: "cells.scc must be the name of an existing SecurityContextConstraints"
+
+  - it: refuses an unknown cells.mode
+    set:
+      cells.mode: privileged
+    asserts:
+      - failedTemplate:
+          errorPattern: "cells.mode must be nested-container .* or custom-scc"
+
+  - it: "custom-scc: refuses cells.scc nested-container, which needs a user namespace"
+    set:
+      cells.mode: custom-scc
+      cells.scc: nested-container
+    asserts:
+      - failedTemplate:
+          errorPattern: "cells.scc names nested-container"
+
+  - it: "custom-scc: cells.uid is not used, so not checked"
+    set:
+      cells.mode: custom-scc
+      cells.uid: 0
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: checks no cells value with cells off
+    set:
+      cells.enabled: false
+      cells.uid: 0
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: says what to do when the stored values have no cells (--reuse-values)
+    set:
+      cells: null
+    asserts:
+      - failedTemplate:
+          errorPattern: "cells is missing from the values"
+
+  # The version check reads no cluster object (no `lookup`): it runs when the
+  # render targets OpenShift (security.openshift.io/v1 among the API versions,
+  # as in `helm install`), on .Capabilities.KubeVersion.
+  - it: "cells: fails before OpenShift 4.20 (Kubernetes 1.33)"
+    capabilities:
+      majorVersion: 1
+      minorVersion: 32
+      apiVersions: [security.openshift.io/v1]
+    asserts:
+      - failedTemplate:
+          errorPattern: "that mode needs OpenShift 4.20 or newer"
+
+  - it: "cells: installs on OpenShift 4.20 (Kubernetes 1.33)"
+    capabilities:
+      majorVersion: 1
+      minorVersion: 33
+      apiVersions: [security.openshift.io/v1]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "cells: plain helm template (no OpenShift API versions) skips the version check"
+    capabilities:
+      majorVersion: 1
+      minorVersion: 32
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "custom-scc: installs on OpenShift 4.19 (Kubernetes 1.32): no version check"
+    set:
+      cells.mode: custom-scc
+    capabilities:
+      majorVersion: 1
+      minorVersion: 32
+      apiVersions: [security.openshift.io/v1]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "without cells, the version does not matter"
+    set:
+      cells.enabled: false
+    capabilities:
+      majorVersion: 1
+      minorVersion: 27
+      apiVersions: [security.openshift.io/v1]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: "migrate.hook: only true or false"
+    set:
+      butterfly.migrate.hook: "no"
+    asserts:
+      - failedTemplate:
+          errorPattern: "butterfly.migrate.hook must be true"

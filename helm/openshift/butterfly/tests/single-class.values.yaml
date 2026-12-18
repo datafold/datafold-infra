@@ -1,0 +1,12 @@
+# One worker class that serves every queue (validation_test.yaml).
+butterfly:
+  workers:
+    scheduler: null
+    diffs: null
+    thunderbolt: null
+    all:
+      instances: 1
+      cpu: "2"
+      memoryMiB: 8192
+      livenessPort: 8091
+      scratch: { data: 20Gi, lib: 10Gi }

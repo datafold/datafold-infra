@@ -1,0 +1,11 @@
+region             = "us-east-1"
+vpc_id             = "vpc-0123456789abcdef0"
+private_subnet_ids = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+alb_subnet_ids     = ["subnet-0123456789abcdef2", "subnet-0123456789abcdef3"]
+ingress_cidrs      = ["10.0.0.0/8"]
+certificate_arn    = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+rds_kms_key_arn    = null # or "arn:aws:kms:us-east-1:123456789012:key/<key-id>"
+hostname           = "butterfly.corp.example.com"
+repository_url     = "123456789012.dkr.ecr.us-east-1.amazonaws.com/butterfly"
+image_tag          = "REPLACE_WITH_IMAGE_TAG"
+create_services    = false # set to true after the migrate task succeeded

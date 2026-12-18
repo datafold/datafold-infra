@@ -1,0 +1,34 @@
+name: Problem or request
+description: Report a problem with a module or the chart, or ask for a change.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report a security problem here: see SECURITY.md.
+        Remove credentials, account ids and internal hostnames from what you paste.
+  - type: dropdown
+    id: module
+    attributes:
+      label: Module
+      options:
+        - terraform/aws/ecs-fargate
+        - terraform/azure/container-apps
+        - terraform/gcp/cloud-run
+        - helm/openshift/butterfly
+        - Documentation or other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The tag you use, for example terraform-azure-container-apps-v0.4.1.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the Terraform or Helm error text if there is one.
+    validations:
+      required: true

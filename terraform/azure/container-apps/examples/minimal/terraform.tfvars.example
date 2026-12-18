@@ -1,0 +1,13 @@
+subscription_id       = "00000000-0000-0000-0000-000000000000"
+location              = "eastus2"
+hostname              = "butterfly.example.com"
+registry_login_server = "myregistry.azurecr.io"
+registry_repository   = "datafold/butterfly"
+image_tag             = "REPLACE_ME"
+acr_id                = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/registry-rg/providers/Microsoft.ContainerRegistry/registries/myregistry"
+
+# Phase 1: false. Run the migrate job (`terraform output commands`), then true.
+create_services = false
+
+# Phase 3: true once the TXT and CNAME from `terraform output dns_records` resolve.
+custom_domain_enabled = false
