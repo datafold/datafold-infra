@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.2 (2026-12-21)
+
+
+### Bug Fixes
+
+* **azure-container-apps:** Point the usage example at a current release
+
 ## 0.4.1 (2026-12-04)
 
 
