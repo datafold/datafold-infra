@@ -51,7 +51,7 @@ The module manages **no DNS** and creates **no container registry**.
 
 ```hcl
 module "butterfly" {
-  source = "git::https://github.com/datafold/datafold-infra.git//terraform/azure/container-apps?ref=terraform-azure-container-apps-v0.1.0"
+  source = "git::https://github.com/datafold/datafold-infra.git//terraform/azure/container-apps?ref=terraform-azure-container-apps-v0.4.2"
 
   location = "eastus2"
 
